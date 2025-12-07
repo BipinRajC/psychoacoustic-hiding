@@ -1,0 +1,42 @@
+# Virtual environment
+venv/
+env/
+.venv/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+
+# Egg info (from setup.py)
+*.egg-info/
+*.egg
+.eggs/
+
+# Model files 
+*.pt
+*.pth
+*.onnx
+*.bin
+
+# Keep sample audio but ignore generated
+output/
+*.tmp
+
+# Jupyter notebooks checkpoints
+.ipynb_checkpoints/
+
+# Environment variables
+.env
+.env.local
+
+# Flask / Web
+instance/
+.webassets-cache
+
+# Audio files in upload folder (generated)
+web/static/audio/
+
+# PyTorch Hub cache (downloaded models)
+.cache/

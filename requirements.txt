@@ -1,0 +1,51 @@
+# Adaptive Psychoacoustic Adversarial Attacks (APAA)
+# Requirements for the project
+
+# Core ML/DL frameworks
+torch>=2.0.0
+torchaudio>=2.0.0
+transformers>=4.30.0
+
+# ASR Models
+openai-whisper>=20231117
+datasets>=2.14.0
+protobuf>=4.0.0
+
+# Audio Processing
+librosa>=0.10.0
+soundfile>=0.12.0
+scipy>=1.10.0
+numpy>=1.24.0
+
+# Psychoacoustic Analysis
+pystoi>=0.3.3  # For STOI metric
+
+# Room Impulse Response simulation
+pyroomacoustics>=0.7.0
+
+# Evaluation metrics
+pesq>=0.0.4  # PESQ metric
+jiwer>=3.0.0  # WER calculation
+
+# Visualization & Utilities
+matplotlib>=3.7.0
+tqdm>=4.65.0
+pyyaml>=6.0
+pandas>=2.0.0
+
+# Web Interface
+flask>=3.0.0
+flask-socketio>=5.3.0
+python-socketio>=5.10.0
+python-engineio>=4.8.0
+werkzeug>=3.0.0
+gevent>=23.0.0
+gevent-websocket>=0.10.1
+
+# Optional: For GPU acceleration
+# cupy-cuda12x>=12.0.0  # Uncomment if using CUDA 12
+
+# Development
+pytest>=7.0.0
+black>=23.0.0
+

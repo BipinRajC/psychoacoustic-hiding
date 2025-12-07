@@ -1,0 +1,83 @@
+# APAA Default Configuration
+# ===========================
+
+# Attack Parameters
+attack:
+  epsilon: 0.03                    # Maximum perturbation (L-infinity)
+  alpha: null                      # Step size (auto-computed if null)
+  num_iterations: 500              # Number of optimization iterations
+  momentum: 0.9                    # Gradient momentum factor
+  targeted: true                   # Targeted attack mode
+
+# Psychoacoustic Masking
+psychoacoustic:
+  enabled: true                    # Use psychoacoustic constraints
+  n_fft: 2048                      # FFT size for analysis
+  hop_length: 512                  # Hop length for STFT
+  n_bark: 24                       # Number of Bark bands
+  initial_margin_db: 6.0           # Initial safety margin
+  min_margin_db: 0.0               # Minimum margin at end
+
+# Physical Robustness (EoT)
+physical:
+  enabled: true                    # Enable physical simulation
+  eot_samples: 10                  # Number of EoT samples per iteration
+  
+  # Room simulation
+  room:
+    enabled: true
+    rt60_range: [0.1, 0.6]         # Reverberation time range
+    room_dims_range:
+      length: [3.0, 8.0]
+      width: [3.0, 6.0]
+      height: [2.5, 4.0]
+  
+  # Hardware simulation
+  hardware:
+    enabled: true
+    speaker_types: ["phone", "laptop", "speaker"]
+    mic_types: ["phone", "laptop", "condenser"]
+  
+  # Environmental noise
+  noise:
+    enabled: true
+    types: ["white", "pink", "babble", "traffic"]
+    snr_range: [10, 30]            # SNR range in dB
+
+# Model Configuration
+models:
+  primary: whisper                 # Primary model for attack
+  whisper:
+    size: base                     # tiny, base, small, medium, large
+    language: en
+  wav2vec2:
+    model_id: facebook/wav2vec2-base-960h
+  hubert:
+    model_id: facebook/hubert-large-ls960-ft
+
+# Ensemble Attack
+ensemble:
+  enabled: false                   # Use ensemble of models
+  models: ["whisper", "wav2vec2"]  # Models to include
+  aggregation: variance_weighted   # mean, variance_weighted, max
+  diversity_prob: 0.5              # Input diversity probability
+
+# Audio Settings
+audio:
+  sample_rate: 16000               # Target sample rate
+  max_duration: 30.0               # Maximum audio duration (seconds)
+
+# Evaluation
+evaluation:
+  wer_threshold: 0.1               # WER threshold for success (10%)
+  physical_samples: 20             # Number of physical simulations
+  
+# Output
+output:
+  save_intermediate: false         # Save intermediate results
+  save_perturbation: false         # Save perturbation separately
+  format: wav                      # Output format
+
+
+
+
