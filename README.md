@@ -137,7 +137,8 @@ Reproducible experiments for studying neural network robustness.
 
 PHANTOMVOX includes a full web interface for running attacks:
 
-![Screenshot would go here]
+<img width="1897" height="914" alt="image" src="https://github.com/user-attachments/assets/f0c872fb-0dbe-4ada-a0de-6b0eff5d7e2b" />
+
 
 Features:
 - **Upload or record** audio directly
