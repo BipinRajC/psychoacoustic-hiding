@@ -94,9 +94,9 @@ class WhisperWrapper(BaseASRModel):
         audio: torch.Tensor,
     ) -> torch.Tensor:
         """
-        Compute log-Mel spectrogram for Whisper.
+        Compute log-Mel spectrogram for Whisper with gradient support.
         
-        Uses Whisper's native audio processing to ensure correct dimensions.
+        This is a differentiable version that allows gradients to flow.
         Whisper expects mel spectrograms of shape (batch, 80, 3000).
         
         Args:
@@ -108,28 +108,60 @@ class WhisperWrapper(BaseASRModel):
         import whisper
         
         device = audio.device
-        batch_size = audio.shape[0] if audio.dim() > 1 else 1
         
         if audio.dim() == 1:
             audio = audio.unsqueeze(0)
         
-        mel_list = []
-        for i in range(batch_size):
-            # Get single audio sample
-            audio_sample = audio[i]
-            
-            # Use Whisper's native pad_or_trim to get exactly N_SAMPLES
-            audio_padded = whisper.pad_or_trim(audio_sample)
-            
-            # Use Whisper's native log_mel_spectrogram
-            # This returns shape (80, 3000) - exactly what encoder expects
-            mel = whisper.log_mel_spectrogram(audio_padded, n_mels=self.n_mels)
-            mel_list.append(mel)
+        batch_size = audio.shape[0]
+        n_samples = whisper.audio.N_SAMPLES  # 480000 for 30 seconds at 16kHz
         
-        # Stack batch
-        mel_batch = torch.stack(mel_list, dim=0).to(device)
+        # Pad or trim to expected length (differentiable)
+        if audio.shape[-1] > n_samples:
+            audio = audio[..., :n_samples]
+        elif audio.shape[-1] < n_samples:
+            pad_size = n_samples - audio.shape[-1]
+            audio = F.pad(audio, (0, pad_size), mode='constant', value=0)
         
-        return mel_batch
+        # Compute STFT (differentiable)
+        window = torch.hann_window(self.n_fft, device=device)
+        
+        stft = torch.stft(
+            audio,
+            n_fft=self.n_fft,
+            hop_length=self.hop_length,
+            win_length=self.n_fft,
+            window=window,
+            center=True,
+            pad_mode='reflect',
+            normalized=False,
+            onesided=True,
+            return_complex=True,
+        )
+        
+        # Magnitude spectrogram
+        magnitudes = stft.abs() ** 2
+        
+        # Get mel filterbank
+        mel_filters = self._get_mel_filters(device)
+        
+        # Apply mel filterbank
+        mel_spec = torch.matmul(mel_filters, magnitudes)
+        
+        # Log mel spectrogram (add small epsilon for numerical stability)
+        log_mel = torch.clamp(mel_spec, min=1e-10).log10()
+        log_mel = torch.maximum(log_mel, log_mel.max() - 8.0)
+        log_mel = (log_mel + 4.0) / 4.0
+        
+        # Ensure correct shape (batch, 80, 3000)
+        # Whisper expects exactly 3000 frames
+        n_frames = 3000
+        if log_mel.shape[-1] > n_frames:
+            log_mel = log_mel[..., :n_frames]
+        elif log_mel.shape[-1] < n_frames:
+            pad_size = n_frames - log_mel.shape[-1]
+            log_mel = F.pad(log_mel, (0, pad_size), mode='constant', value=0)
+        
+        return log_mel
     
     def _get_mel_filters(self, device: torch.device) -> torch.Tensor:
         """Get Mel filterbank matrix."""

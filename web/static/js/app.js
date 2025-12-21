@@ -8,10 +8,42 @@ const state = {
     socket: null,
     currentAudioFile: null,
     currentJobId: null,
+    lastCompletedJobId: null,  // Prevent duplicate completion handling
     isConnected: false,
     originalWaveform: null,
     adversarialWaveform: null,
     pollInterval: null,  // For polling attack status
+    lastAttackResult: null,  // Store last attack result for download
+    isRecording: false,
+    mediaRecorder: null,
+    audioChunks: [],
+    recordingStream: null,
+    attackHistory: JSON.parse(localStorage.getItem('attackHistory') || '[]'),
+};
+
+// ==================== Attack Presets ====================
+const ATTACK_PRESETS = {
+    stealthy: {
+        epsilon: 0.02,
+        iterations: 350,
+        usePsychoacoustic: true,
+        usePhysical: false,
+        description: 'Low perturbation, high iterations - harder to detect'
+    },
+    balanced: {
+        epsilon: 0.035,
+        iterations: 250,
+        usePsychoacoustic: true,
+        usePhysical: false,
+        description: 'Balanced settings for most use cases'
+    },
+    aggressive: {
+        epsilon: 0.08,
+        iterations: 150,
+        usePsychoacoustic: false,
+        usePhysical: false,
+        description: 'High perturbation, fast attack - more noticeable'
+    }
 };
 
 // ==================== DOM Elements ====================
@@ -129,7 +161,8 @@ function initSocket() {
     });
 
     state.socket.on('attack_progress', (data) => {
-        updateProgress(data.progress, data.iteration, data.loss);
+        const iterText = `${data.iteration || 0}/${data.total_iterations || 200}`;
+        updateProgress(data.progress, iterText, data.loss, data.snr);
     });
 
     state.socket.on('attack_complete', (data) => {
@@ -332,28 +365,31 @@ function startPolling(jobId) {
         clearInterval(state.pollInterval);
     }
 
-    // Poll every 500ms for faster updates
+    // Poll every 300ms for real-time updates
     state.pollInterval = setInterval(async () => {
         try {
-            console.log('Polling...');
             const response = await fetch(`/api/attack/${jobId}`);
             const data = await response.json();
-            console.log('Poll response:', data.status, 'progress:', data.progress, 'iter:', data.iteration);
 
-            if (data.error) {
-                log(`Polling error: ${data.error}`, 'error');
+            if (data.error && data.status === 'failed') {
                 stopPolling();
+                log(`Attack failed: ${data.error}`, 'error');
+                elements.progressContainer.style.display = 'none';
+                enableButtons(true);
                 return;
             }
 
             // Update progress - ALWAYS update if we have progress data
-            if (data.progress !== undefined) {
+            if (data.progress !== undefined && data.status === 'running') {
                 const iteration = data.iteration !== undefined ? data.iteration : 0;
                 const totalIters = data.total_iterations || 200;
                 const lastLoss = data.current_loss !== undefined ? data.current_loss : null;
+                const currentSnr = data.current_snr !== undefined ? data.current_snr : null;
 
-                console.log('Updating progress bar:', data.progress, iteration, totalIters, lastLoss);
-                updateProgress(data.progress, `${iteration}/${totalIters}`, lastLoss);
+                // Debug logging (can be removed later)
+                console.log(`[Poll] Progress: ${data.progress}%, Iter: ${iteration}/${totalIters}, Loss: ${lastLoss}`);
+                
+                updateProgress(data.progress, `${iteration}/${totalIters}`, lastLoss, currentSnr);
             }
 
             // Check if completed
@@ -361,16 +397,11 @@ function startPolling(jobId) {
                 console.log('Attack completed!');
                 stopPolling();
                 handleAttackComplete(data);
-            } else if (data.status === 'failed') {
-                stopPolling();
-                log(`Attack failed: ${data.error || 'Unknown error'}`, 'error');
-                elements.progressContainer.style.display = 'none';
-                enableButtons(true);
             }
         } catch (error) {
             console.error('Polling error:', error);
         }
-    }, 500);  // Poll every 500ms instead of 1000ms
+    }, 300);  // Poll every 300ms for smooth updates
 }
 
 function stopPolling() {
@@ -382,24 +413,57 @@ function stopPolling() {
 }
 
 // ==================== Progress & Results ====================
-function updateProgress(progress, iteration, loss) {
-    elements.progressPercent.textContent = `${progress || 0}%`;
-    elements.progressFill.style.width = `${progress || 0}%`;
-    elements.currentIteration.textContent = iteration || '0';
+function updateProgress(progress, iteration, loss, snr) {
+    const progressVal = Math.min(100, Math.max(0, progress || 0));
+    
+    // Update all UI elements
+    if (elements.progressPercent) {
+        elements.progressPercent.textContent = `${progressVal}%`;
+    }
+    if (elements.progressFill) {
+        elements.progressFill.style.width = `${progressVal}%`;
+    }
+    if (elements.currentIteration) {
+        elements.currentIteration.textContent = iteration || '0';
+    }
 
     // Handle loss - must check for both null AND undefined
-    if (loss !== null && loss !== undefined && typeof loss === 'number') {
-        elements.currentLoss.textContent = loss.toFixed(4);
-    } else {
-        elements.currentLoss.textContent = '-';
+    if (elements.currentLoss) {
+        if (loss !== null && loss !== undefined && typeof loss === 'number') {
+            elements.currentLoss.textContent = loss.toFixed(4);
+        } else {
+            elements.currentLoss.textContent = '-';
+        }
+    }
+    
+    // Update SNR if available
+    const snrElement = document.getElementById('current-snr');
+    if (snrElement) {
+        if (snr !== null && snr !== undefined && typeof snr === 'number') {
+            snrElement.textContent = snr.toFixed(1) + ' dB';
+        } else {
+            snrElement.textContent = '-';
+        }
     }
 }
 
 function handleAttackComplete(result) {
+    // Prevent duplicate handling (both WebSocket and polling might call this)
+    if (state.lastCompletedJobId === state.currentJobId) {
+        return;  // Already handled this attack
+    }
+    state.lastCompletedJobId = state.currentJobId;
+    
     log('Attack completed!', 'success');
 
+    // Store result for download
+    state.lastAttackResult = result;
+    
+    // Add to history (only once per attack)
+    addToHistory(result);
+
     // Update progress to 100%
-    updateProgress(100, result.config?.iterations || 200, null);
+    updateProgress(100, result.config?.iterations || 200, null, result.snr);
 
     // Hide progress after a moment
     setTimeout(() => {
@@ -878,14 +942,298 @@ function init() {
 
     initSocket();
     initEventListeners();
+    initPresets();
+    initThemeToggle();
+    initAudioRecording();
+    initDownloadButton();
+    initAttackHistory();
     drawWaveform();
 
     // Initial button state
     enableButtons(false);
 }
 
+// ==================== Attack Presets ====================
+function initPresets() {
+    document.querySelectorAll('.btn-preset').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const presetName = btn.dataset.preset;
+            applyPreset(presetName);
+            
+            // Update active state
+            document.querySelectorAll('.btn-preset').forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+        });
+    });
+}
+
+function applyPreset(presetName) {
+    const preset = ATTACK_PRESETS[presetName];
+    if (!preset) return;
+    
+    elements.epsilonSlider.value = preset.epsilon;
+    elements.epsilonValue.textContent = preset.epsilon;
+    
+    elements.iterationsSlider.value = preset.iterations;
+    elements.iterationsValue.textContent = preset.iterations;
+    
+    elements.usePsychoacoustic.checked = preset.usePsychoacoustic;
+    elements.usePhysical.checked = preset.usePhysical;
+    
+    log(`Applied "${presetName}" preset: ε=${preset.epsilon}, ${preset.iterations} iterations`, 'info');
+}
+
+// ==================== Theme Toggle ====================
+function initThemeToggle() {
+    const themeToggle = document.getElementById('theme-toggle');
+    
+    // Load saved theme
+    const savedTheme = localStorage.getItem('theme') || 'dark';
+    if (savedTheme === 'light') {
+        document.body.classList.add('light-theme');
+    }
+    
+    themeToggle.addEventListener('click', () => {
+        document.body.classList.toggle('light-theme');
+        const isLight = document.body.classList.contains('light-theme');
+        localStorage.setItem('theme', isLight ? 'light' : 'dark');
+        log(`Switched to ${isLight ? 'light' : 'dark'} theme`, 'info');
+    });
+}
+
+// ==================== Audio Recording ====================
+function initAudioRecording() {
+    const recordBtn = document.getElementById('record-audio-btn');
+    const recordBtnText = document.getElementById('record-btn-text');
+    
+    recordBtn.addEventListener('click', async () => {
+        if (!state.isRecording) {
+            await startRecording();
+        } else {
+            stopRecording();
+        }
+    });
+}
+
+async function startRecording() {
+    try {
+        const stream = await navigator.mediaDevices.getUserMedia({ 
+            audio: {
+                channelCount: 1,
+                sampleRate: 16000,
+            } 
+        });
+        
+        // Determine best supported format
+        let mimeType = 'audio/webm;codecs=opus';
+        let fileExt = 'webm';
+        
+        if (MediaRecorder.isTypeSupported('audio/webm;codecs=opus')) {
+            mimeType = 'audio/webm;codecs=opus';
+            fileExt = 'webm';
+        } else if (MediaRecorder.isTypeSupported('audio/ogg;codecs=opus')) {
+            mimeType = 'audio/ogg;codecs=opus';
+            fileExt = 'ogg';
+        } else if (MediaRecorder.isTypeSupported('audio/mp4')) {
+            mimeType = 'audio/mp4';
+            fileExt = 'mp4';
+        }
+        
+        state.mediaRecorder = new MediaRecorder(stream, { mimeType });
+        state.audioChunks = [];
+        state.recordingStream = stream;
+        
+        state.mediaRecorder.ondataavailable = (e) => {
+            if (e.data.size > 0) {
+                state.audioChunks.push(e.data);
+            }
+        };
+        
+        state.mediaRecorder.onstop = async () => {
+            const audioBlob = new Blob(state.audioChunks, { type: mimeType });
+            const file = new File([audioBlob], `recorded_audio.${fileExt}`, { type: mimeType });
+            
+            log(`Recording complete (${fileExt}), uploading...`, 'info');
+            await uploadAudio(file);
+            
+            // Stop all tracks
+            stream.getTracks().forEach(track => track.stop());
+        };
+        
+        state.mediaRecorder.start(100); // Collect data every 100ms
+        state.isRecording = true;
+        
+        const recordBtn = document.getElementById('record-audio-btn');
+        const recordBtnText = document.getElementById('record-btn-text');
+        recordBtn.classList.add('recording');
+        recordBtnText.textContent = 'Stop Recording';
+        
+        log('🎤 Recording started...', 'warning');
+    } catch (error) {
+        log(`Microphone access denied: ${error.message}`, 'error');
+    }
+}
+
+function stopRecording() {
+    if (state.mediaRecorder && state.isRecording) {
+        state.mediaRecorder.stop();
+        state.isRecording = false;
+        
+        const recordBtn = document.getElementById('record-audio-btn');
+        const recordBtnText = document.getElementById('record-btn-text');
+        recordBtn.classList.remove('recording');
+        recordBtnText.textContent = 'Record Audio';
+        
+        log('🎤 Recording stopped', 'success');
+    }
+}
+
+// ==================== Download Results ====================
+function initDownloadButton() {
+    const downloadBtn = document.getElementById('download-results-btn');
+    if (downloadBtn) {
+        downloadBtn.addEventListener('click', downloadResults);
+    }
+}
+
+async function downloadResults() {
+    if (!state.lastAttackResult) {
+        log('No attack results to download', 'error');
+        return;
+    }
+    
+    const result = state.lastAttackResult;
+    
+    try {
+        log('Preparing download...', 'info');
+        
+        // Create a download request to the backend
+        const response = await fetch('/api/download-results', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                original_file: state.currentAudioFile,
+                adversarial_file: result.adversarial_filename,
+                result: result
+            }),
+        });
+        
+        if (response.ok) {
+            const blob = await response.blob();
+            const url = window.URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `attack_results_${Date.now()}.zip`;
+            document.body.appendChild(a);
+            a.click();
+            window.URL.revokeObjectURL(url);
+            a.remove();
+            log('Results downloaded!', 'success');
+        } else {
+            throw new Error('Download failed');
+        }
+    } catch (error) {
+        log(`Download error: ${error.message}`, 'error');
+        
+        // Fallback: download individual files
+        if (result.adversarial_url) {
+            const a = document.createElement('a');
+            a.href = result.adversarial_url;
+            a.download = result.adversarial_filename || 'adversarial.wav';
+            a.click();
+            log('Downloaded adversarial audio (ZIP unavailable)', 'warning');
+        }
+    }
+}
+
+// ==================== Attack History ====================
+function initAttackHistory() {
+    renderAttackHistory();
+    
+    const clearBtn = document.getElementById('clear-history-btn');
+    if (clearBtn) {
+        clearBtn.addEventListener('click', clearAttackHistory);
+    }
+}
+
+function addToHistory(result) {
+    const historyItem = {
+        id: Date.now(),
+        timestamp: new Date().toISOString(),
+        targetPhrase: result.target_phrase,
+        model: elements.modelSelect.value,
+        success: result.attack_success,
+        snr: result.snr,
+        wer: result.wer_to_target,
+        adversarialUrl: result.adversarial_url,
+        originalTranscription: result.original_transcription,
+        adversarialTranscription: result.adversarial_transcription,
+    };
+    
+    state.attackHistory.unshift(historyItem);
+    
+    // Keep only last 20 attacks
+    if (state.attackHistory.length > 20) {
+        state.attackHistory = state.attackHistory.slice(0, 20);
+    }
+    
+    localStorage.setItem('attackHistory', JSON.stringify(state.attackHistory));
+    renderAttackHistory();
+}
+
+function renderAttackHistory() {
+    const container = document.getElementById('history-container');
+    if (!container) return;
+    
+    if (state.attackHistory.length === 0) {
+        container.innerHTML = '<div class="history-empty">No attacks yet</div>';
+        return;
+    }
+    
+    container.innerHTML = state.attackHistory.map(item => `
+        <div class="history-item" data-id="${item.id}" onclick="loadHistoryItem(${item.id})">
+            <div class="history-item-header">
+                <span class="history-item-target" title="${item.targetPhrase}">"${item.targetPhrase}"</span>
+                <span class="history-item-status ${item.success ? 'success' : 'partial'}">
+                    ${item.success ? '✓' : '~'}
+                </span>
+            </div>
+            <div class="history-item-meta">
+                <span>${item.model}</span>
+                <span>SNR: ${item.snr?.toFixed(1) || '-'}dB</span>
+                <span>${new Date(item.timestamp).toLocaleTimeString()}</span>
+            </div>
+        </div>
+    `).join('');
+}
+
+function loadHistoryItem(id) {
+    const item = state.attackHistory.find(h => h.id === id);
+    if (!item) return;
+    
+    // Update target phrase
+    elements.targetPhrase.value = item.targetPhrase;
+    
+    // Load adversarial audio if available
+    if (item.adversarialUrl) {
+        elements.adversarialPlayerCard.style.display = 'block';
+        elements.adversarialAudio.src = item.adversarialUrl;
+        elements.adversarialTranscription.textContent = item.adversarialTranscription || '-';
+    }
+    
+    log(`Loaded history: "${item.targetPhrase}"`, 'info');
+}
+
+function clearAttackHistory() {
+    state.attackHistory = [];
+    localStorage.removeItem('attackHistory');
+    renderAttackHistory();
+    log('Attack history cleared', 'info');
+}
+
+// Make loadHistoryItem available globally for onclick
+window.loadHistoryItem = loadHistoryItem;
+
 // Start the application
 document.addEventListener('DOMContentLoaded', init);
-
-
 

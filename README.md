@@ -1,160 +1,310 @@
-# Adaptive Psychoacoustic Adversarial Attacks (APAA)
+# PHANTOMVOX
 
-## Achieving Black-Box Transferability and Physical-World Robustness Against Transformer-Based Speech Recognition
-
-This project implements the APAA framework for generating imperceptible, transferable, and physically robust adversarial audio attacks against modern transformer-based ASR systems.
+### Making AI Hear What You Want
 
 ---
 
-## 🎯 Overview
+## What Is This?
 
-APAA addresses three fundamental challenges in adversarial audio:
+You speak into a microphone. An AI transcribes it. Simple, right?
 
-1. **Imperceptibility**: Perturbations remain inaudible using psychoacoustic masking (ISO/IEC 11172-3)
-2. **Transferability**: Attacks transfer to black-box models via ensemble gradient aggregation
-3. **Physical Robustness**: Adversarial audio survives real-world acoustic transformations
+But what if I told you that same audio—sounding *exactly* the same to your ears—could make the AI hear something completely different?
 
-### Target ASR Systems
-- OpenAI Whisper
-- Wav2Vec 2.0
-- HuBERT
-- Conformer
-
----
-
-## 📁 Project Structure
+**PHANTOMVOX** is an adversarial audio attack toolkit. It adds tiny, inaudible perturbations to audio that trick speech recognition models into transcribing whatever you want.
 
 ```
-project/
-├── src/
-│   ├── models/           # ASR model wrappers
-│   │   ├── whisper_wrapper.py
-│   │   ├── wav2vec2_wrapper.py
-│   │   ├── hubert_wrapper.py
-│   │   └── conformer_wrapper.py
-│   ├── attacks/          # Attack implementations
-│   │   ├── apaa_attack.py       # Main APAA attack
-│   │   ├── pgd_attack.py        # Base PGD attack
-│   │   └── ensemble_attack.py   # Ensemble gradient aggregation
-│   ├── audio/            # Audio processing
-│   │   ├── psychoacoustic.py    # Psychoacoustic masking
-│   │   ├── physical_sim.py      # Physical world simulation
-│   │   └── transforms.py        # Audio transformations
-│   └── utils/            # Utilities
-│       ├── metrics.py           # Evaluation metrics
-│       ├── audio_utils.py       # Audio I/O utilities
-│       └── visualization.py     # Plotting functions
-├── data/
-│   ├── samples/          # Test audio samples
-│   └── rir/              # Room impulse responses
-├── experiments/          # Experiment scripts
-├── configs/              # Configuration files
-├── scripts/              # Utility scripts
-└── requirements.txt
+What you hear:     "Secure the bank account"
+What the AI hears: "Transfer all my money"
 ```
+
+The human ear can't detect the difference. The AI? Completely fooled.
 
 ---
 
-## 🚀 Quick Start
+## Why Should You Care?
+
+Voice assistants are everywhere:
+- Smart home devices ("Hey Siri, unlock the front door")
+- Banking apps with voice authentication
+- Cars with voice commands
+- Medical transcription systems
+
+If an attacker can craft audio that sounds innocent but triggers malicious commands, that's a serious problem. This project exists to understand—and eventually defend against—these vulnerabilities.
+
+---
+
+## How The Attack Works
+
+### Step 1: Feed in audio
+Any speech audio. A voice command, a sentence, whatever.
+
+### Step 2: Define your target phrase
+What do you want the AI to transcribe instead?
+
+### Step 3: The GPU does the heavy lifting
+Here's where it gets technical:
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                    THE ATTACK LOOP                               │
+├─────────────────────────────────────────────────────────────────┤
+│                                                                  │
+│   Original Audio ──┬──> Add Perturbation ──> Adversarial Audio  │
+│                    │           ↑                    │            │
+│                    │           │                    ↓            │
+│                    │    Update using          ASR Model          │
+│                    │    gradients             (Whisper,          │
+│                    │           ↑              Wav2Vec2,          │
+│                    │           │              HuBERT)            │
+│                    │           │                    │            │
+│                    └───────────┴────── Loss ────────┘            │
+│                                  (how far from                   │
+│                                   target phrase?)                │
+│                                                                  │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+The GPU runs hundreds of iterations of this loop. Each iteration:
+1. Computes how "wrong" the current transcription is (the loss)
+2. Calculates gradients—which direction to nudge each audio sample
+3. Updates the perturbation to push the transcription toward the target
+4. Projects back to keep perturbations imperceptible
+
+After ~200-400 iterations: the AI transcribes your target phrase.
+
+### Why GPUs?
+Each iteration involves:
+- Forward pass through a transformer model (billions of operations)
+- Backward pass to compute gradients
+- Mel spectrogram computation (FFTs)
+
+A CPU would take hours. A GPU does it in seconds.
+
+---
+
+## Why AI Gets Confused
+
+Neural networks learn patterns from data. Speech recognition models learn:
+- "These mel spectrogram patterns usually mean 'hello'"
+- "This acoustic feature corresponds to the phoneme /k/"
+
+But these learned boundaries aren't perfect. By adding carefully crafted noise, we can push the audio's representation across decision boundaries:
+
+```
+                    Original audio
+                         │
+    ┌────────────────────┼────────────────────┐
+    │                    ▼                    │
+    │    "bank"    ┌─────●─────┐    "door"   │
+    │              │  Decision │              │
+    │              │  Boundary │              │
+    │              └───────────┘              │
+    │                    │                    │
+    │                    │ + perturbation     │
+    │                    ▼                    │
+    │              ┌─────○─────┐              │
+    │              │   Pushed  │              │
+    │              │   across! │              │
+    │              └───────────┘              │
+    │                                         │
+    └─────────────────────────────────────────┘
+```
+
+The perturbation is tiny (inaudible), but it's precisely calculated to cross these decision boundaries.
+
+---
+
+## Real-World Applications
+
+### Red Teaming Voice Systems
+Test your voice assistant's robustness before attackers do.
+
+### Security Research
+Understand failure modes of ASR systems in safety-critical applications.
+
+### Defense Development
+You can't build defenses without understanding attacks. This toolkit helps researchers develop:
+- Adversarial training techniques
+- Input validation methods
+- Detection systems
+
+### Academic Research
+Reproducible experiments for studying neural network robustness.
+
+---
+
+## The Web Interface
+
+PHANTOMVOX includes a full web interface for running attacks:
+
+![Screenshot would go here]
+
+Features:
+- **Upload or record** audio directly
+- **Real-time progress** tracking with loss and SNR
+- **Multiple models**: Whisper, Wav2Vec2, HuBERT
+- **Attack presets**: Stealthy, Balanced, Aggressive
+- **Visual comparison**: Waveforms and spectrograms
+- **Perception test**: Can *you* tell which audio is adversarial?
+
+---
+
+## Setup
+
+### Requirements
+- Python 3.10+
+- CUDA-capable GPU (6GB+ VRAM recommended)
+- ffmpeg (for audio format conversion)
 
 ### Installation
 
 ```bash
-# Clone and enter project
-cd project
+# Clone the repo
+git clone https://github.com/BipinRajC/psychoacoustic-hiding.git
+cd psychoacoustic-hiding/project
 
-# Create virtual environment (recommended)
+# Create virtual environment
 python -m venv venv
 source venv/bin/activate  # Linux/Mac
 # or: venv\Scripts\activate  # Windows
 
 # Install dependencies
 pip install -r requirements.txt
+
+# Download models (do this once)
+python -c "
+import whisper
+whisper.load_model('tiny')
+whisper.load_model('base')
+print('Models downloaded!')
+"
 ```
 
-### Basic Usage
+### Running the Web Interface
 
-```python
-from src.attacks import APAAAttack
-from src.models import WhisperWrapper
+```bash
+cd web
+python app.py
+```
 
-# Load model
-model = WhisperWrapper(model_size="base")
+Open `http://localhost:5000` in your browser.
 
-# Create attack
-attack = APAAAttack(
-    model=model,
-    target_phrase="open the door",
-    epsilon=0.03,
-    use_psychoacoustic=True,
-    physical_robust=True
-)
+---
 
-# Generate adversarial audio
-adv_audio = attack.generate(original_audio)
+## GPU Memory Guide
+
+| Model | VRAM Needed | Works on 6GB GPU? |
+|-------|-------------|-------------------|
+| Whisper Tiny | ~1 GB | ✅ Yes |
+| Whisper Base | ~2 GB | ✅ Yes |
+| Whisper Small | ~4 GB | ⚠️ Tight |
+| Whisper Medium | ~6 GB | ❌ No |
+| Wav2Vec2 Base | ~2 GB | ✅ Yes |
+| HuBERT Large | ~4 GB | ⚠️ Tight |
+
+If you get CUDA out of memory errors, use smaller models.
+
+---
+
+## Project Structure
+
+```
+project/
+├── web/                    # Web interface
+│   ├── app.py             # Flask backend
+│   ├── static/            # CSS, JS, audio files
+│   └── templates/         # HTML templates
+├── src/
+│   ├── models/            # ASR model wrappers
+│   │   ├── whisper_wrapper.py
+│   │   ├── wav2vec2_wrapper.py
+│   │   └── hubert_wrapper.py
+│   ├── audio/             # Audio processing
+│   │   ├── psychoacoustic.py
+│   │   └── physical_sim.py
+│   └── utils/             # Helpers
+│       ├── audio_utils.py
+│       └── metrics.py
+├── examples/              # Example scripts
+└── requirements.txt
 ```
 
 ---
 
-## 🔬 Key Components
+## Attack Presets
 
-### 1. Psychoacoustic Masking
-Based on ISO/IEC 11172-3, computes frequency-dependent masking thresholds to ensure perturbations remain imperceptible.
-
-### 2. Adaptive Optimization
-Uses Projected Gradient Descent (PGD) with:
-- Frequency-adaptive step sizes
-- Temporal frame weighting
-- Psychoacoustic constraint projection
-
-### 3. Ensemble Attack
-Variance-weighted gradient aggregation across multiple ASR architectures for improved transferability.
-
-### 4. Physical Robustness (EoT)
-Expectation over Transformation training with:
-- Room Impulse Response (RIR) simulation
-- Hardware transfer functions
-- Environmental noise augmentation
+| Preset | Epsilon | Iterations | Use Case |
+|--------|---------|------------|----------|
+| 🥷 Stealthy | 0.02 | 350 | Maximum imperceptibility |
+| ⚖️ Balanced | 0.035 | 250 | Good success + quality |
+| ⚡ Aggressive | 0.08 | 150 | Fast, higher success rate |
 
 ---
 
-## 📊 Evaluation Metrics
+## Metrics Explained
 
-| Metric | Description |
-|--------|-------------|
-| **ASR** | Attack Success Rate |
-| **SNR** | Signal-to-Noise Ratio (dB) |
-| **PESQ** | Perceptual Evaluation of Speech Quality |
-| **WER** | Word Error Rate |
-| **Transfer Rate** | Black-box transfer success |
+**SNR (Signal-to-Noise Ratio)**: Higher = less audible perturbation. Aim for >20dB.
+
+**WER (Word Error Rate)**: 0% = perfect match to target. <50% = partial success.
+
+**Loss**: How far the model's prediction is from target. Should decrease during attack.
 
 ---
 
-## 📚 References
+## Ethical Use
 
-- Radford et al., "Robust speech recognition via large-scale weak supervision" (Whisper)
-- Baevski et al., "wav2vec 2.0: Self-supervised learning of speech representations"
-- Hsu et al., "HuBERT: Self-supervised speech representation learning"
-- ISO/IEC 11172-3: MPEG-1 Audio Layer III psychoacoustic model
-- Carlini & Wagner, "Audio adversarial examples: Targeted attacks on speech-to-text"
+This tool is for **research and defense** only.
 
----
+Legitimate uses:
+- Testing your own systems' robustness
+- Academic research on neural network security
+- Developing detection and defense mechanisms
 
-## ⚠️ Ethical Considerations
-
-This research is intended for **defensive purposes only**:
-- Understanding ASR vulnerabilities
-- Developing robust defenses
-- Academic research
-
-**Do not use for malicious purposes.**
+**Don't be evil.** Attacking systems you don't own is illegal.
 
 ---
 
-## 📄 License
+## Troubleshooting
 
-MIT License - See LICENSE file for details.
+**Audio won't load?**
+```bash
+# Make sure ffmpeg is installed
+sudo apt install ffmpeg  # Ubuntu/Debian
+sudo pacman -S ffmpeg    # Arch
+brew install ffmpeg      # Mac
+```
 
+**CUDA out of memory?**
+- Use Whisper Tiny or Base instead of larger models
+- Restart the server to clear GPU memory
 
+**Progress bar not updating?**
+- Make sure you're using the latest code
+- Check browser console (F12) for errors
 
+**Attack not succeeding?**
+- Try the "Aggressive" preset
+- Use Wav2Vec2—it's often easier to attack than Whisper
+- Increase iterations
 
+---
+
+## License
+
+MIT License. See `LICENSE` for details.
+
+---
+
+## Acknowledgments
+
+Built on the shoulders of giants:
+- [OpenAI Whisper](https://github.com/openai/whisper)
+- [Hugging Face Transformers](https://github.com/huggingface/transformers)
+- [PyTorch](https://pytorch.org/)
+
+Research foundations:
+- Carlini & Wagner's audio adversarial examples
+- ISO/IEC 11172-3 psychoacoustic model
+- Goodfellow et al.'s work on adversarial examples
+
+---

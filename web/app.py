@@ -60,8 +60,8 @@ os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
 models_cache = {}
 attack_jobs = {}
 
-# Allowed audio extensions
-ALLOWED_EXTENSIONS = {'wav', 'mp3', 'flac', 'ogg', 'm4a'}
+# Allowed audio extensions (including browser recording formats)
+ALLOWED_EXTENSIONS = {'wav', 'mp3', 'flac', 'ogg', 'm4a', 'webm', 'mp4', 'opus', 'weba'}
 
 
 def allowed_file(filename):
@@ -79,6 +79,13 @@ def load_model(model_name, model_size='base'):
     # Whisper: tiny, base, small, medium, large
     # Wav2Vec2: base, large
     # HuBERT: base, large
+    
+    # Check GPU memory and warn for large models
+    if torch.cuda.is_available():
+        gpu_mem_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
+        large_models = ['medium', 'large', 'large-v2', 'large-v3']
+        if model_name == 'whisper' and model_size in large_models and gpu_mem_gb < 8:
+            print(f"WARNING: {model_size} model may not fit in {gpu_mem_gb:.1f}GB GPU. Consider using 'base' or 'tiny'.")
     
     # For wav2vec2 and hubert, map UI sizes to actual available sizes
     if model_name in ['wav2vec2', 'hubert']:
@@ -185,6 +192,8 @@ def clear_cache():
 @app.route('/api/upload', methods=['POST'])
 def upload_audio():
     """Upload audio file."""
+    import subprocess
+    
     if 'audio' not in request.files:
         return jsonify({'error': 'No audio file provided'}), 400
     
@@ -194,28 +203,46 @@ def upload_audio():
         return jsonify({'error': 'No file selected'}), 400
     
     if not allowed_file(file.filename):
-        return jsonify({'error': 'Invalid file type. Allowed: wav, mp3, flac, ogg, m4a'}), 400
+        return jsonify({'error': 'Invalid file type. Allowed: wav, mp3, flac, ogg, m4a, webm'}), 400
     
     # Generate unique filename - always save as wav for consistency
     filename = f"{uuid.uuid4().hex}.wav"
     filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
     
+    temp_path = None
+    wav_temp_path = None
+    
     try:
         # First save the original file temporarily
-        temp_ext = file.filename.rsplit('.', 1)[1].lower()
+        temp_ext = file.filename.rsplit('.', 1)[1].lower() if '.' in file.filename else 'webm'
         temp_path = os.path.join(app.config['UPLOAD_FOLDER'], f"temp_{uuid.uuid4().hex}.{temp_ext}")
         file.save(temp_path)
         
-        # Load and convert to standard format
-        audio, sr = load_audio(temp_path)
+        # For non-WAV formats, try to convert with ffmpeg first
+        if temp_ext != 'wav':
+            wav_temp_path = os.path.join(app.config['UPLOAD_FOLDER'], f"temp_{uuid.uuid4().hex}.wav")
+            try:
+                result = subprocess.run(
+                    ['ffmpeg', '-y', '-i', temp_path, '-ar', '16000', '-ac', '1', '-f', 'wav', wav_temp_path],
+                    capture_output=True,
+                    timeout=30
+                )
+                if result.returncode == 0 and os.path.exists(wav_temp_path):
+                    # Use the converted WAV file
+                    audio, sr = load_audio(wav_temp_path)
+                else:
+                    # Try loading directly
+                    audio, sr = load_audio(temp_path)
+            except Exception as ffmpeg_err:
+                print(f"FFmpeg conversion failed: {ffmpeg_err}, trying direct load")
+                audio, sr = load_audio(temp_path)
+        else:
+            audio, sr = load_audio(temp_path)
+        
         duration = audio.shape[-1] / sr
         
         # Save as wav
         save_audio(audio.squeeze(), filepath, sample_rate=sr)
-        
-        # Remove temp file
-        if os.path.exists(temp_path) and temp_path != filepath:
-            os.remove(temp_path)
         
         return jsonify({
             'success': True,
@@ -227,10 +254,19 @@ def upload_audio():
     except Exception as e:
         import traceback
         traceback.print_exc()
-        # Clean up temp file if it exists
-        if 'temp_path' in locals() and os.path.exists(temp_path):
-            os.remove(temp_path)
         return jsonify({'error': str(e)}), 500
+    finally:
+        # Clean up temp files
+        if temp_path and os.path.exists(temp_path):
+            try:
+                os.remove(temp_path)
+            except:
+                pass
+        if wav_temp_path and os.path.exists(wav_temp_path):
+            try:
+                os.remove(wav_temp_path)
+            except:
+                pass
 
 
 @app.route('/api/generate-sample', methods=['POST'])
@@ -323,6 +359,12 @@ def run_attack_job(job_id, config):
         attack_jobs[job_id]['status'] = 'running'
         print(f"[Attack {job_id[:8]}] Starting attack...")
         
+        # Clear GPU memory before starting
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+            import gc
+            gc.collect()
+        
         try:
             socketio.emit('attack_status', {'job_id': job_id, 'status': 'running'})
         except:
@@ -374,8 +416,14 @@ def run_attack_job(job_id, config):
         # Initialize perturbation
         perturbation = torch.zeros_like(audio_device, device=device, requires_grad=True)
         
-        # PGD parameters - proper step size for adversarial attacks
-        alpha = 2.5 * epsilon / num_iterations  # Proper step size
+        # PGD parameters - model-specific step sizes
+        # Whisper needs higher learning rate due to encoder-decoder architecture
+        model_name = config.get('model', 'whisper')
+        if model_name == 'whisper':
+            alpha = 4.0 * epsilon / num_iterations  # Higher for Whisper
+        else:
+            alpha = 2.5 * epsilon / num_iterations  # Standard for Wav2Vec2/HuBERT
+        
         momentum = 0.9  # Momentum for gradient stability
         grad_momentum = torch.zeros_like(audio_device)
         
@@ -502,25 +550,26 @@ def run_attack_job(job_id, config):
                     snr = 10 * torch.log10(signal_power / noise_power)
                     snrs.append(snr.item())
             
-            # Emit progress every 10 iterations
-            if i % 10 == 0:
-                current_snr = snrs[-1] if snrs else 0.0
-                attack_jobs[job_id]['current_snr'] = float(current_snr)
-                attack_jobs[job_id]['losses'] = losses[-50:]
-                
-                if i % 50 == 0:
-                    print(f"[Attack {job_id[:8]}] Iter {i}/{num_iterations}, loss={loss_val:.4f}, SNR={current_snr:.1f}dB")
-                
-                try:
-                    socketio.emit('attack_progress', {
-                        'job_id': job_id,
-                        'progress': progress,
-                        'iteration': i,
-                        'loss': loss_val,
-                        'snr': current_snr,
-                    })
-                except:
-                    pass
+            # Update job state for polling on EVERY iteration
+            current_snr = snrs[-1] if snrs else 0.0
+            attack_jobs[job_id].update({
+                'progress': progress,
+                'iteration': i,
+                'total_iterations': num_iterations,
+                'current_loss': float(loss_val),
+                'current_snr': float(current_snr),
+                'status': 'running',
+            })
+            
+            # CRITICAL: Yield to event loop every 5 iterations to allow HTTP responses
+            # This is what makes real-time polling work!
+            if i % 5 == 0:
+                import gevent
+                gevent.sleep(0)  # Yield control to allow polling requests to be processed
+            
+            # Print every 50 iterations
+            if i % 50 == 0:
+                print(f"[Attack {job_id[:8]}] Iter {i}/{num_iterations}, loss={loss_val:.4f}, SNR={current_snr:.1f}dB")
         
         print(f"[Attack {job_id[:8]}] Optimization complete, finalizing...")
         
@@ -597,7 +646,12 @@ def get_attack_status(job_id):
     if job_id not in attack_jobs:
         return jsonify({'error': 'Job not found'}), 404
     
-    return jsonify(attack_jobs[job_id])
+    job = attack_jobs[job_id]
+    # Debug: print progress every 10 polls during running state
+    if job.get('status') == 'running' and job.get('iteration', 0) % 50 == 0:
+        print(f"[Poll {job_id[:8]}] Progress: {job.get('progress')}%, Iter: {job.get('iteration')}/{job.get('total_iterations')}")
+    
+    return jsonify(job)
 
 
 @app.route('/api/analyze', methods=['POST'])
@@ -761,6 +815,73 @@ def generate_spectrogram():
         })
     except Exception as e:
         print(f"Spectrogram error: {e}")
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/download-results', methods=['POST'])
+def download_results():
+    """Package attack results into a downloadable ZIP file."""
+    import zipfile
+    from io import BytesIO
+    
+    data = request.json
+    original_file = data.get('original_file')
+    adversarial_file = data.get('adversarial_file')
+    result = data.get('result', {})
+    
+    try:
+        # Create ZIP in memory
+        zip_buffer = BytesIO()
+        
+        with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zf:
+            # Add original audio
+            if original_file:
+                original_path = os.path.join(app.config['UPLOAD_FOLDER'], original_file)
+                if os.path.exists(original_path):
+                    zf.write(original_path, f'original_{original_file}')
+            
+            # Add adversarial audio
+            if adversarial_file:
+                adv_path = os.path.join(app.config['UPLOAD_FOLDER'], adversarial_file)
+                if os.path.exists(adv_path):
+                    zf.write(adv_path, adversarial_file)
+            
+            # Create a report
+            report = f"""APAA Attack Report
+==================
+Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
+
+Target Phrase: {result.get('target_phrase', 'N/A')}
+Attack Success: {result.get('attack_success', False)}
+
+Original Transcription: {result.get('original_transcription', 'N/A')}
+Adversarial Transcription: {result.get('adversarial_transcription', 'N/A')}
+
+Metrics:
+- SNR: {result.get('snr', 'N/A')} dB
+- WER to Target: {result.get('wer_to_target', 'N/A')}
+
+Configuration:
+- Model: {result.get('model', 'N/A')}
+- Epsilon: {result.get('config', {}).get('epsilon', 'N/A')}
+- Iterations: {result.get('config', {}).get('iterations', 'N/A')}
+"""
+            zf.writestr('report.txt', report)
+            
+            # Add result JSON
+            zf.writestr('result.json', json.dumps(result, indent=2, default=str))
+        
+        zip_buffer.seek(0)
+        
+        return send_file(
+            zip_buffer,
+            mimetype='application/zip',
+            as_attachment=True,
+            download_name=f'attack_results_{datetime.now().strftime("%Y%m%d_%H%M%S")}.zip'
+        )
+        
+    except Exception as e:
+        print(f"Download error: {e}")
         return jsonify({'error': str(e)}), 500
 
 

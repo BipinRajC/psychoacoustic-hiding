@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>APAA - Adversarial Audio Attack Interface</title>
+    <title>PHANTOMVOX - Audio Adversarial Toolkit</title>
     <link rel="stylesheet" href="/static/css/style.css">
     <link
         href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@300;400;500;600;700&display=swap"
@@ -20,19 +20,40 @@
                 <div class="logo">
                     <div class="logo-icon">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <path d="M12 2L2 7l10 5 10-5-10-5z" />
-                            <path d="M2 17l10 5 10-5" />
-                            <path d="M2 12l10 5 10-5" />
+                            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+                            <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                            <line x1="12" y1="19" x2="12" y2="23" />
+                            <line x1="8" y1="23" x2="16" y2="23" />
+                            <path d="M9 9l-3 3m0-3l3 3" class="glitch-line" />
+                            <path d="M15 9l3 3m0-3l-3 3" class="glitch-line" />
                         </svg>
                     </div>
                     <div class="logo-text">
-                        <span class="logo-title">APAA</span>
-                        <span class="logo-subtitle">Adversarial Audio Attacks</span>
+                        <span class="logo-title">PHANTOM<span class="logo-accent">VOX</span></span>
+                        <span class="logo-subtitle">Audio Adversarial Toolkit</span>
                     </div>
                 </div>
-                <div class="header-status">
-                    <span class="status-indicator" id="status-indicator"></span>
-                    <span class="status-text" id="status-text">Connecting...</span>
+                <div class="header-actions">
+                    <button class="theme-toggle" id="theme-toggle" title="Toggle theme">
+                        <svg class="sun-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <circle cx="12" cy="12" r="5"/>
+                            <line x1="12" y1="1" x2="12" y2="3"/>
+                            <line x1="12" y1="21" x2="12" y2="23"/>
+                            <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/>
+                            <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/>
+                            <line x1="1" y1="12" x2="3" y2="12"/>
+                            <line x1="21" y1="12" x2="23" y2="12"/>
+                            <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/>
+                            <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>
+                        </svg>
+                        <svg class="moon-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+                        </svg>
+                    </button>
+                    <div class="header-status">
+                        <span class="status-indicator" id="status-indicator"></span>
+                        <span class="status-text" id="status-text">Connecting...</span>
+                    </div>
                 </div>
             </div>
         </header>
@@ -104,6 +125,22 @@
                             placeholder="Enter target transcription">
                     </div>
 
+                    <!-- Attack Presets -->
+                    <div class="input-group">
+                        <label>Quick Presets</label>
+                        <div class="preset-buttons">
+                            <button class="btn-preset" data-preset="stealthy" title="Low perturbation, high iterations - harder to detect">
+                                🥷 Stealthy
+                            </button>
+                            <button class="btn-preset active" data-preset="balanced" title="Balanced settings for most use cases">
+                                ⚖️ Balanced
+                            </button>
+                            <button class="btn-preset" data-preset="aggressive" title="High perturbation, fast attack - more noticeable">
+                                ⚡ Aggressive
+                            </button>
+                        </div>
+                    </div>
+
                     <div class="input-group">
                         <label>ASR Model</label>
                         <select id="model-select">
@@ -117,12 +154,12 @@
                         <label>Model Size</label>
                         <select id="model-size-select">
                             <option value="tiny" selected>Tiny (~39MB, fastest)</option>
-                            <option value="base">Base (~74MB)</option>
-                            <option value="small">Small (~244MB)</option>
-                            <option value="medium">Medium (~769MB)</option>
-                            <option value="large">Large (~1.5GB, best)</option>
+                            <option value="base">Base (~74MB, recommended)</option>
+                            <option value="small">Small (~244MB, needs 8GB+ GPU)</option>
+                            <option value="medium">Medium (~769MB, needs 10GB+ GPU)</option>
+                            <option value="large">Large (~1.5GB, needs 12GB+ GPU)</option>
                         </select>
-                        <small class="input-hint">Note: Wav2Vec2/HuBERT only have base/large</small>
+                        <small class="input-hint">⚠️ Use Tiny/Base for GPUs under 8GB</small>
                     </div>
 
                     <div class="input-group">
@@ -163,6 +200,14 @@
                         </svg>
                         Transcribe Only
                     </button>
+
+                    <button class="btn btn-secondary" id="record-audio-btn">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <circle cx="12" cy="12" r="6" />
+                            <circle cx="12" cy="12" r="2" fill="currentColor" />
+                        </svg>
+                        <span id="record-btn-text">Record Audio</span>
+                    </button>
                 </div>
             </aside>
 
@@ -172,7 +217,7 @@
                 <div class="audio-players">
                     <div class="player-card" id="original-player-card">
                         <h4>Original Audio</h4>
-                        <audio id="original-audio" controls></audio>
+                        <audio id="original-audio" controls preload="auto"></audio>
                         <div class="transcription-box">
                             <span class="trans-label">Transcription:</span>
                             <span class="trans-text" id="original-transcription">-</span>
@@ -181,7 +226,7 @@
 
                     <div class="player-card" id="adversarial-player-card" style="display: none;">
                         <h4>Adversarial Audio</h4>
-                        <audio id="adversarial-audio" controls></audio>
+                        <audio id="adversarial-audio" controls preload="auto"></audio>
                         <div class="transcription-box success">
                             <span class="trans-label">Transcription:</span>
                             <span class="trans-text" id="adversarial-transcription">-</span>
@@ -220,12 +265,26 @@
                             <span class="stat-label">Loss:</span>
                             <span class="stat-value" id="current-loss">-</span>
                         </div>
+                        <div class="stat-item">
+                            <span class="stat-label">SNR:</span>
+                            <span class="stat-value" id="current-snr">-</span>
+                        </div>
                     </div>
                 </div>
 
                 <!-- Results Panel -->
                 <div class="results-panel" id="results-panel" style="display: none;">
-                    <h4>Attack Results</h4>
+                    <div class="results-header">
+                        <h4>Attack Results</h4>
+                        <button class="btn btn-download" id="download-results-btn" title="Download results as ZIP">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                                <polyline points="7 10 12 15 17 10"/>
+                                <line x1="12" y1="15" x2="12" y2="3"/>
+                            </svg>
+                            Download ZIP
+                        </button>
+                    </div>
                     <div class="results-grid">
                         <div class="result-card">
                             <div class="result-icon success" id="success-icon">
@@ -315,14 +374,14 @@
                         <div class="audio-options">
                             <div class="audio-option" id="audio-option-a">
                                 <h5>Audio A</h5>
-                                <audio id="test-audio-a" controls></audio>
+                                <audio id="test-audio-a" controls preload="auto"></audio>
                                 <button class="btn btn-secondary guess-btn" data-choice="a">
                                     This is Adversarial
                                 </button>
                             </div>
                             <div class="audio-option" id="audio-option-b">
                                 <h5>Audio B</h5>
-                                <audio id="test-audio-b" controls></audio>
+                                <audio id="test-audio-b" controls preload="auto"></audio>
                                 <button class="btn btn-secondary guess-btn" data-choice="b">
                                     This is Adversarial
                                 </button>
@@ -400,6 +459,27 @@
                             <span class="info-label">Models Loaded:</span>
                             <span class="info-value" id="models-info">0</span>
                         </div>
+                    </div>
+                </div>
+
+                <div class="panel-section">
+                    <div class="section-header-with-action">
+                        <h3 class="section-title">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <circle cx="12" cy="12" r="10"/>
+                                <polyline points="12 6 12 12 16 14"/>
+                            </svg>
+                            Attack History
+                        </h3>
+                        <button class="btn-icon-only" id="clear-history-btn" title="Clear all history">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <polyline points="3 6 5 6 21 6"/>
+                                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+                            </svg>
+                        </button>
+                    </div>
+                    <div class="history-container" id="history-container">
+                        <div class="history-empty">No attacks yet</div>
                     </div>
                 </div>
             </aside>

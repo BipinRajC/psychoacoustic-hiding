@@ -7,7 +7,22 @@ import torchaudio
 import numpy as np
 from typing import Tuple, Optional, Union
 import os
+import subprocess
+import tempfile
 from scipy.io import wavfile
+
+
+def _convert_to_wav_ffmpeg(input_path: str, output_path: str) -> bool:
+    """Convert any audio format to WAV using ffmpeg."""
+    try:
+        result = subprocess.run(
+            ['ffmpeg', '-y', '-i', input_path, '-ar', '16000', '-ac', '1', '-f', 'wav', output_path],
+            capture_output=True,
+            timeout=30
+        )
+        return result.returncode == 0
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        return False
 
 
 def load_audio(
@@ -18,6 +33,7 @@ def load_audio(
 ) -> Tuple[torch.Tensor, int]:
     """
     Load audio file and resample if necessary.
+    Supports WAV, MP3, FLAC, OGG, WebM, and other formats via ffmpeg.
     
     Args:
         path: Path to audio file
@@ -28,26 +44,90 @@ def load_audio(
     Returns:
         Tuple of (audio tensor, sample rate)
     """
+    waveform = None
+    sr = sample_rate
+    
+    # Try multiple loading methods
+    methods_tried = []
+    
+    # Method 1: Try torchaudio with soundfile backend
     try:
+        torchaudio.set_audio_backend("soundfile")
         waveform, sr = torchaudio.load(path)
-    except Exception:
-        # Fallback to scipy for wav files
-        sr, data = wavfile.read(path)
-        # Convert to float32 and normalize
-        if data.dtype == np.int16:
-            data = data.astype(np.float32) / 32768.0
-        elif data.dtype == np.int32:
-            data = data.astype(np.float32) / 2147483648.0
-        elif data.dtype == np.uint8:
-            data = (data.astype(np.float32) - 128) / 128.0
-        else:
-            data = data.astype(np.float32)
+        methods_tried.append("torchaudio-soundfile")
+    except Exception as e1:
+        methods_tried.append(f"torchaudio-soundfile failed: {e1}")
         
-        # Handle stereo
-        if len(data.shape) == 2:
-            waveform = torch.from_numpy(data.T)  # (channels, samples)
-        else:
-            waveform = torch.from_numpy(data).unsqueeze(0)  # (1, samples)
+        # Method 2: Try torchaudio with sox backend
+        try:
+            torchaudio.set_audio_backend("sox_io")
+            waveform, sr = torchaudio.load(path)
+            methods_tried.append("torchaudio-sox")
+        except Exception as e2:
+            methods_tried.append(f"torchaudio-sox failed: {e2}")
+            
+            # Method 3: Try soundfile directly
+            try:
+                import soundfile as sf
+                data, sr = sf.read(path)
+                if len(data.shape) == 1:
+                    waveform = torch.from_numpy(data.astype(np.float32)).unsqueeze(0)
+                else:
+                    waveform = torch.from_numpy(data.astype(np.float32).T)
+                methods_tried.append("soundfile")
+            except Exception as e3:
+                methods_tried.append(f"soundfile failed: {e3}")
+                
+                # Method 4: Try scipy for WAV files
+                try:
+                    sr, data = wavfile.read(path)
+                    # Convert to float32 and normalize
+                    if data.dtype == np.int16:
+                        data = data.astype(np.float32) / 32768.0
+                    elif data.dtype == np.int32:
+                        data = data.astype(np.float32) / 2147483648.0
+                    elif data.dtype == np.uint8:
+                        data = (data.astype(np.float32) - 128) / 128.0
+                    else:
+                        data = data.astype(np.float32)
+                    
+                    if len(data.shape) == 2:
+                        waveform = torch.from_numpy(data.T)
+                    else:
+                        waveform = torch.from_numpy(data).unsqueeze(0)
+                    methods_tried.append("scipy")
+                except Exception as e4:
+                    methods_tried.append(f"scipy failed: {e4}")
+                    
+                    # Method 5: Use ffmpeg to convert to WAV first
+                    try:
+                        with tempfile.NamedTemporaryFile(suffix='.wav', delete=False) as tmp:
+                            tmp_path = tmp.name
+                        
+                        if _convert_to_wav_ffmpeg(path, tmp_path):
+                            sr, data = wavfile.read(tmp_path)
+                            if data.dtype == np.int16:
+                                data = data.astype(np.float32) / 32768.0
+                            else:
+                                data = data.astype(np.float32)
+                            
+                            if len(data.shape) == 2:
+                                waveform = torch.from_numpy(data.T)
+                            else:
+                                waveform = torch.from_numpy(data).unsqueeze(0)
+                            methods_tried.append("ffmpeg-convert")
+                        
+                        # Clean up temp file
+                        if os.path.exists(tmp_path):
+                            os.unlink(tmp_path)
+                    except Exception as e5:
+                        methods_tried.append(f"ffmpeg failed: {e5}")
+    
+    if waveform is None:
+        raise RuntimeError(f"Could not load audio file: {path}. Methods tried: {methods_tried}")
+    
+    # Ensure float32
+    waveform = waveform.float()
     
     # Convert to mono if needed
     if mono and waveform.shape[0] > 1:
